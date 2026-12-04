@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""
+SkyOS & Trench Protocol (V2) - The Shadow Worker
+------------------------------------------------
+Unsichtbarer Hintergrund-Agent zur kontinuierlichen Log-Analyse,
+Log-Template-Mining, Deadlock-Isolation und forensischen Systemautopsie.
+
+Features:
+- Streaming Log Parser mit Maskierung (IPs, Hashes, UUIDs, Zahlen)
+- Deadlock-Erkennung & Thread-Autopsie via sys._current_frames()
+- Unabhängige Anomaly Detection & Zero-IP-Leakage Alerting
+- Cryptographic WORM Audit Logger (SHA-256 Hash-Chaining)
+- Forensic Autopsy Generator im Krisenfall (JSON Audit Reports)
+"""
+
+import sys
+import re
+import time
+import json
+import hashlib
+import traceback
+import threading
+import datetime
+from pathlib import Path
+from typing import Dict, List, Optional, Any
+
+
+class WORMAuditLogger:
+    """
+    Write-Once-Read-Many (WORM) Audit-Logger mit SHA-256 Hash-Chaining
+    für unmanipulierbare forensische Nachweise.
+    """
+    def __init__(self, log_dir: str = "/workspace/scratch/vault"):
+        self.log_dir = Path(log_dir)
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        self.worm_file = self.log_dir / "shadow_worker_worm_audit.log"
+        self.last_hash = "0" * 64
+        self._initialize_chain()
+
+    def _initialize_chain(self):
+        if self.worm_file.exists() and self.worm_file.stat().st_size > 0:
+            with open(self.worm_file, "r", encoding="utf-8") as f:
+                lines = f.readlines()
+                if lines:
+                    try:
+                        last_entry = json.loads(lines[-1])
+                        self.last_hash = last_entry.get("current_hash", "0" * 64)
+                    except Exception:
+                        pass
+
+    def log_event(self, event_type: str, details: Dict[str, Any]) -> str:
+        timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        payload: Dict[str, Any] = {
+            "timestamp": timestamp,
+            "event_type": event_type,
+            "details": details,
+            "previous_hash": self.last_hash
+        }
+        raw_bytes = json.dumps(payload, sort_keys=True).encode("utf-8")
+        current_hash = hashlib.sha256(raw_bytes).hexdigest()
+        payload["current_hash"] = current_hash
+        self.last_hash = current_hash
+
+        with open(self.worm_file, "a", encoding="utf-8") as f:
+            f.write(json.dumps(payload) + "\n")
+            f.flush()
+        return current_hash
+
+
+class DrainLiteLogParser:
+    """
+    Strukturierter Log-Parser mit Regex-Maskierung zur kontinuierlichen
+    Muster-Erkennung und Template-Synthese.
+    """
+    def __init__(self):
+        self.templates: Dict[str, int] = {}
+        self.masks = [
+            (re.compile(r'\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b'), "<IP>"),
+            (re.compile(r'\b[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\b'), "<UUID>"),
+            (re.compile(r'\b0x[0-9a-fA-F]+\b'), "<HEX>"),
+            (re.compile(r'\b\d+\b'), "<NUM>"),
+        ]
+
+    def parse_line(self, raw_line: str) -> str:
+        cleaned = raw_line.strip()
+        for pattern, mask in self.masks:
+            cleaned = pattern.sub(mask, cleaned)
+        self.templates[cleaned] = self.templates.get(cleaned, 0) + 1
+        return cleaned
+
+
+class ShadowWorker:
+    """
+    The Shadow Worker Core Engine
+    Kontinuierliches Monitoring, Deadlock-Isolation & Forensische Systemautopsie.
+    """
+    def __init__(self, check_interval: float = 2.0):
+        self.check_interval = check_interval
+        self.worm = WORMAuditLogger()
+        self.parser = DrainLiteLogParser()
+        self.is_running = False
+        self.anomaly_counter = 0
+        self.anomaly_threshold = 3
+        self._lock = threading.Lock()
+
+    def scan_for_deadlocks(self) -> List[Dict[str, Any]]:
+        """
+        Inspeziert alle aktiven Threads und Frame-Zustände auf potenzielle Deadlocks.
+        """
+        deadlocks: List[Dict[str, Any]] = []
+        frames = getattr(sys, "_current_frames")()
+        main_thread_id = threading.main_thread().ident
+
+        for thread_id, frame in frames.items():
+            thread_name = "Unknown"
+            for t in threading.enumerate():
+                if t.ident == thread_id:
+                    thread_name = t.name
+                    break
+
+            # Prüfen auf blockierte Threads oder lange Wartezeiten
+            frame_summary = traceback.format_stack(frame)
+            is_waiting = any("lock.acquire" in line or "select" in line or "time.sleep" in line for line in frame_summary)
+            
+            if is_waiting and thread_id != main_thread_id:
+                deadlocks.append({
+                    "thread_id": thread_id,
+                    "thread_name": thread_name,
+                    "stack_trace": frame_summary,
+                    "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
+                })
+        return deadlocks
+
+    def perform_forensic_autopsy(self, trigger_reason: str, extra_data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """
+        Führt eine vollständige forensische Systemautopsie durch und sichert den Zustand im WORM-Log.
+        """
+        timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        frames = getattr(sys, "_current_frames")()
+        active_threads: List[Dict[str, Any]] = []
+
+        for thread_id, frame in frames.items():
+            active_threads.append({
+                "thread_id": thread_id,
+                "stack": traceback.format_stack(frame)
+            })
+
+        autopsy_report: Dict[str, Any] = {
+            "autopsy_id": f"autopsy-{int(time.time())}",
+            "timestamp": timestamp,
+            "trigger_reason": trigger_reason,
+            "active_thread_count": len(active_threads),
+            "thread_details": active_threads,
+            "log_templates_summary": dict(list(self.parser.templates.items())[:10]),
+            "extra_data": extra_data or {}
+        }
+
+        # In WORM Audit Log eintragen
+        hash_proof = self.worm.log_event("FORENSIC_AUTOPSY", autopsy_report)
+        autopsy_report["hash_proof"] = hash_proof
+        return autopsy_report
+
+    def process_log_entry(self, log_line: str) -> Optional[Dict[str, Any]]:
+        """
+        Verarbeitet eine einzelne Log-Zeile, maskiert Variablen und prüft auf Sicherheitsverletzungen.
+        """
+        template = self.parser.parse_line(log_line)
+        
+        # Sicherheits- & Anomaly-Rules (Trench Protocol Compliance)
+        security_alert = None
+        if "CRITICAL" in log_line or "UNHANDLED_EXCEPTION" in log_line or "DEADLOCK" in log_line:
+            self.anomaly_counter += 1
+            security_alert = "HIGH_SEVERITY_ERROR"
+        elif "ZERO_IP_LEAKAGE_VIOLATION" in log_line or "UNAUTHORIZED_EGRESS" in log_line:
+            security_alert = "ZERO_IP_LEAK_BREACH"
+
+        if security_alert:
+            event_details = {
+                "raw_log": log_line,
+                "template": template,
+                "alert_type": security_alert
+            }
+            self.worm.log_event("SECURITY_ALERT", event_details)
+
+            if security_alert == "ZERO_IP_LEAK_BREACH" or self.anomaly_counter >= self.anomaly_threshold:
+                # Automatischer Auslöser der forensischen Autopsie
+                autopsy = self.perform_forensic_autopsy(
+                    trigger_reason=f"Schwellenwert erreicht: {security_alert}",
+                    extra_data=event_details
+                )
+                return {"alert": security_alert, "autopsy": autopsy}
+
+        return {"template": template, "status": "OK"}
+
+    def run_diagnostic_pass(self, sample_logs: List[str]) -> Dict[str, Any]:
+        """
+        Führt einen Diagnose-Durchlauf auf einer Reihe von Test-Logs durch.
+        """
+        results: List[Optional[Dict[str, Any]]] = []
+        for log in sample_logs:
+            res = self.process_log_entry(log)
+            results.append(res)
+
+        deadlocks = self.scan_for_deadlocks()
+        if deadlocks:
+            self.worm.log_event("DEADLOCK_DETECTED", {"deadlocks": deadlocks})
+
+        return {
+            "processed_logs": len(sample_logs),
+            "unique_templates": len(self.parser.templates),
+            "deadlocks_found": len(deadlocks),
+            "anomaly_counter": self.anomaly_counter,
+            "worm_last_hash": self.worm.last_hash
+        }
+
+
+# Direct script execution demo & self-test
+if __name__ == "__main__":
+    print("=== SkyOS Shadow Worker Self-Test ===")
+    worker = ShadowWorker()
+
+    test_logs = [
+        "2026-10-26 10:45:00 [INFO] Worker node 192.168.1.50 initialized with session-uuid-88a1b2c3",
+        "2026-10-26 10:45:01 [DEBUG] Processing task 0x4F92 in local Sandbox",
+        "2026-10-26 10:45:02 [WARNING] Memory buffer threshold reached at 88%",
+        "2026-10-26 10:45:03 [CRITICAL] UNHANDLED_EXCEPTION: Core Vault connection timeout",
+        "2026-10-26 10:45:04 [CRITICAL] DEADLOCK detected in agent-worker-thread-3",
+        "2026-10-26 10:45:05 [ALERT] ZERO_IP_LEAKAGE_VIOLATION: Attempted egress to unauthorized IP 104.28.14.9"
+    ]
+
+    summary = worker.run_diagnostic_pass(test_logs)
+    print("\n[+] Diagnostic Summary:")
+    print(json.dumps(summary, indent=2))
+
+    print("\n[+] Executing Forced Forensic Autopsy Test:")
+    autopsy = worker.perform_forensic_autopsy("Manual Diagnostic Trigger")
+    print(f"Autopsy ID: {autopsy['autopsy_id']}")
+    print(f"WORM Cryptographic Hash Proof: {autopsy['hash_proof']}")
+    print("Shadow Worker diagnostic run completed successfully.")
